@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "k8s-hotfix"
+version = "1.1.0"
+description = "MCP server for hotfixing code to remote K8s pods"
+requires-python = ">=3.10"
+dependencies = [
+    "paramiko>=3.0",
+    "pyyaml>=6.0",
+    "mcp>=1.0",
+]
+
+[project.scripts]
+k8s-hotfix = "k8s_hotfix.server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]

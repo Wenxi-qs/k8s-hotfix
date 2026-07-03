@@ -1,0 +1,39 @@
+# k8s-hotfix 配置文件模板
+# 复制为 config.yaml（与 server.py 同目录），填入实际信息
+
+server:
+  host: 192.168.1.100       # 跳板机 IP
+  port: 22
+  user: root
+  password: ""             # SSH 密码，或改用 key_file
+  # key_file: ~/.ssh/id_rsa
+  temp_dir: /tmp/k8s-hotfix
+
+k8s:
+  namespace: demo
+
+_defaults:
+  webapp: &default-webapp
+    allowed_extensions: [".py", ".html", ".js", ".yaml"]
+    pod_prefix: webapp
+    container: webapp
+    app_root: /app/backend
+    local_prefix: src/backend/
+    restart: supervisor
+    supervisor:
+      config: /etc/supervisor/supervisor-app.conf
+      program: uwsgi
+
+  celery: &default-celery
+    allowed_extensions: [".py"]
+    pod_prefix: celery-worker
+    app_root: /app/backend
+    local_prefix: src/backend/
+    restart_command: "CID=$(kubectl get pod {pod} -n {namespace} -o jsonpath='{{.status.containerStatuses[0].containerID}}' | sed 's|docker://||') && docker restart $CID"
+
+services:
+  webapp:
+    <<: *default-webapp
+
+  celery:
+    <<: *default-celery
