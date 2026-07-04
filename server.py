@@ -47,7 +47,7 @@ def find_config(local_path: str | None = None, cwd: str | None = None) -> str:
         if os.path.exists(candidate):
             return candidate
     raise FileNotFoundError(
-        "未找到 config.yaml\n"
+        f"未找到 config.yaml\n"
         f"  - 应当位于: {CONFIG_PATHS[0]}\n"
         "参考模板: config.yaml.example（与 server.py 同目录）"
     )
@@ -62,15 +62,25 @@ def load_config(config_path: str) -> dict:
     return cfg
 
 
-def get_service(cfg: dict, service: str) -> dict:
-    """获取某个服务的配置段"""
-    svc = cfg.get("services", {}).get(service)
-    if not svc:
-        available = ", ".join(cfg.get("services", {}).keys()) or "(无)"
+def get_env_service(cfg: dict, env: str, service: str) -> tuple[dict, dict, dict]:
+    """获取环境和服务配置，返回 (srv_config, k8s_config, service_config)"""
+    envs = cfg.get("environments", {})
+    env_cfg = envs.get(env)
+    if not env_cfg:
+        available = ", ".join(envs.keys()) or "(无)"
         raise ValueError(
-            f"服务 '{service}' 未在配置中定义。可用服务: {available}"
+            f"Environment '{env}' not found. Available: {available}"
         )
-    return svc
+    srv_config = dict(env_cfg["server"])
+    k8s_config = dict(env_cfg.get("k8s", {}))
+    services = env_cfg.get("services", {})
+    svc = services.get(service)
+    if not svc:
+        available = ", ".join(services.keys()) or "(无)"
+        raise ValueError(
+            f"Service '{service}' not found in environment '{env}'. Available: {available}"
+        )
+    return srv_config, k8s_config, svc
 
 
 def map_remote_path(local_path: str, svc: dict) -> str:
@@ -205,6 +215,10 @@ async def main():
                             "type": "string",
                             "description": "待热修的本地文件绝对路径。如 /path/to/your/project/src/backend/viewsets/example.py",
                         },
+                        "env": {
+                            "type": "string",
+                            "description": "环境名称（如 production、staging），与 config.yaml environments 下定义一致",
+                        },
                         "service": {
                             "type": "string",
                             "description": "配置中的服务名，默认 webapp",
@@ -216,7 +230,7 @@ async def main():
                             "default": False,
                         },
                     },
-                    "required": ["local_path"],
+                    "required": ["local_path", "env"],
                 },
             ),
             Tool(
@@ -228,13 +242,17 @@ async def main():
                 inputSchema={
                     "type": "object",
                     "properties": {
+                        "env": {
+                            "type": "string",
+                            "description": "环境名称（如 production、staging），与 config.yaml environments 下定义一致",
+                        },
                         "service": {
                             "type": "string",
                             "description": "配置中的服务名，默认 webapp",
                             "default": "webapp",
                         },
                     },
-                    "required": [],
+                    "required": ["env"],
                 },
             ),
             Tool(
@@ -249,13 +267,17 @@ async def main():
                             "type": "string",
                             "description": "待预览的本地文件绝对路径",
                         },
+                        "env": {
+                            "type": "string",
+                            "description": "环境名称（如 production、staging），与 config.yaml environments 下定义一致",
+                        },
                         "service": {
                             "type": "string",
                             "description": "配置中的服务名，默认 webapp",
                             "default": "webapp",
                         },
                     },
-                    "required": ["local_path"],
+                    "required": ["local_path", "env"],
                 },
             ),
         ]
@@ -263,6 +285,7 @@ async def main():
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         cwd = _cwd()
+        env = arguments.get("env", "")
         service = arguments.get("service", "webapp")
 
         try:
@@ -272,9 +295,7 @@ async def main():
                     return [TextContent(type="text", text=f"ERROR: 本地文件不存在 {local_path}")]
                 config_path = find_config(local_path, cwd)
                 cfg = load_config(config_path)
-                svc = get_service(cfg, service)
-                srv_config = {**cfg["server"], **svc.get("server", {})}
-                k8s_config = {**cfg["k8s"], **svc.get("k8s", {})}
+                srv_config, k8s_config, svc = get_env_service(cfg, env, service)
 
                 if name == "hotfix_preview":
                     remote_path = map_remote_path(local_path, svc)
@@ -289,6 +310,7 @@ async def main():
                         restart_label = "未配置"
                     lines = [
                         f"配置文件: {config_path}",
+                        f"环境: {env}",
                         f"跳板机: {srv_config['host']} (user={srv_config['user']})",
                         f"命名空间: {k8s_config['namespace']}",
                         f"服务: {service}",
@@ -311,6 +333,7 @@ async def main():
                     ct_flag = f" -c {svc['container']}" if "container" in svc else ""
 
                     report = []
+                    report.append(f"环境: {env}")
                     report.append(f"文件: {os.path.abspath(local_path)}")
                     report.append(f"     → {remote_path}")
                     report.append(f"MD5: {local_md5}")
@@ -318,7 +341,7 @@ async def main():
 
                     client = ssh_connect(srv_config)
                     try:
-                        temp_dir = srv_config.get("temp_dir", "/tmp/k8s-hotfix")
+                        temp_dir = srv_config.get("temp_dir", "/tmp/hotfix")
                         temp_file = os.path.join(temp_dir, os.path.basename(remote_path))
                         ssh_exec(client, f"mkdir -p {temp_dir}")
 
@@ -388,15 +411,13 @@ async def main():
             if name == "hotfix_status":
                 config_path = find_config(cwd=cwd)
                 cfg = load_config(config_path)
-                svc = get_service(cfg, service)
-                srv_config = {**cfg["server"], **svc.get("server", {})}
-                k8s_config = {**cfg["k8s"], **svc.get("k8s", {})}
+                srv_config, k8s_config, svc = get_env_service(cfg, env, service)
 
                 client = ssh_connect(srv_config)
                 try:
                     pods = resolve_pods(client, k8s_config["namespace"], svc["pod_prefix"])
                     ns = k8s_config["namespace"]
-                    lines = [f"找到 {len(pods)} 个 Pod 副本:\n"]
+                    lines = [f"环境: {env} | 共 {len(pods)} 个 Pod:\n"]
                     for pod in pods:
                         ec, out, err = ssh_exec(
                             client,

@@ -1,51 +1,54 @@
 # K8s 远程热修配置
-
-server:
-  host: 192.168.1.100
-  port: 22
-  user: root
-  password: ""
-  temp_dir: /tmp/k8s-hotfix
-
-k8s:
-  namespace: demo
+# 每个环境必须单独配置 SSH 连接信息，无全局默认值
 
 _defaults:
   webapp: &default-webapp
-    allowed_extensions: [".py"]
-    pod_prefix: webapp
-    container: webapp
+    allowed_extensions: [".py", ".html"]
+    pod_prefix: web-app
+    container: web
     app_root: /app/backend
     local_prefix: src/backend/
     supervisor:
-      config: /etc/supervisor/supervisor-app.conf
+      config: /etc/supervisor/supervisor.conf
       program: uwsgi
 
   celery: &default-celery
     allowed_extensions: [".py"]
     pod_prefix: celery-worker
-    app_root: /app/backend
-    local_prefix: src/backend/
+    app_root: /app/worker
+    local_prefix: src/worker/
     restart_command: "CID=$(kubectl get pod {pod} -n {namespace} -o jsonpath='{{.status.containerStatuses[0].containerID}}' | sed 's|docker://||') && docker restart $CID"
 
-services:
-  # ── 生产环境 ──
-  webapp:
-    <<: *default-webapp
-  celery:
-    <<: *default-celery
+environments:
+  production:
+    server:
+      host: 10.0.0.1
+      port: 22
+      user: root
+      password: ""
+      temp_dir: /tmp/hotfix
+    k8s:
+      namespace: production
+    services:
+      webapp:
+        <<: *default-webapp
+      celery:
+        <<: *default-celery
 
-  # ── 预发布环境 ──
-  webapp-staging:
-    <<: *default-webapp
+  staging:
     server:
-      host: 192.168.1.200
+      host: 10.0.0.2
+      port: 22
+      user: root
       password: "your-password"
-  celery-staging:
-    <<: *default-celery
-    pod_prefix:
-      - celery-worker
-      - report-worker
-    server:
-      host: 192.168.1.200
-      password: "your-password"
+      temp_dir: /tmp/hotfix
+    k8s:
+      namespace: staging
+    services:
+      webapp:
+        <<: *default-webapp
+      celery:
+        <<: *default-celery
+        pod_prefix:
+          - celery-worker
+          - report-worker
